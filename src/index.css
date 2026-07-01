@@ -1,0 +1,10 @@
+@import "tailwindcss";
+
+/* Your custom utility classes below this line */
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

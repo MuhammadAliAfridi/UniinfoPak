@@ -1,5 +1,5 @@
 // ============================================================
-// scraperAgent.js — FIXED v7
+// scraperAgent.js — FIXED v8 (Authenticated Key Routing)
 // Multi-key rotation: 3 keys × 2 models = 6 attempts
 // ============================================================
 
@@ -75,8 +75,28 @@ Extraction Rules:
 
 // CORS proxy options
 const CORS_PROXIES = [
-  (url) => `https://corsproxy.io/?${encodeURIComponent(url)}`,
-  (url) => `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`,
+  {
+    transformUrl: (url) => `https://corsproxy.io/?${encodeURIComponent(url)}`,
+    parseResponse: async (res) => {
+      if (!res.ok) throw new Error(`Proxy status ${res.status}`);
+      return await res.text();
+    }
+  },
+  {
+    transformUrl: (url) => `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`,
+    parseResponse: async (res) => {
+      if (!res.ok) throw new Error(`Proxy status ${res.status}`);
+      const json = await res.json();
+      return json.contents;
+    }
+  },
+  {
+    transformUrl: (url) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
+    parseResponse: async (res) => {
+      if (!res.ok) throw new Error(`Proxy status ${res.status}`);
+      return await res.text();
+    }
+  }
 ];
 
 // Only stable free-tier models
@@ -91,31 +111,19 @@ export const scraperAgent = {
   async scrapUniversityPage(targetUrl) {
     let lastError = null;
 
-    for (const proxyFn of CORS_PROXIES) {
+    for (const proxy of CORS_PROXIES) {
       try {
-        const proxyUrl = proxyFn(targetUrl);
+        const proxyUrl = proxy.transformUrl(targetUrl);
         console.log(`📡 Attempting proxy: ${proxyUrl}`);
         
         const response = await fetch(proxyUrl, { signal: AbortSignal.timeout(30000) });
-        if (!response.ok) throw new Error(`Proxy status ${response.status}`);
-
-        let rawHtml = "";
-        if (proxyUrl.includes("allorigins")) {
-          const data = await response.json();
-          rawHtml = data.contents;
-        } else {
-          rawHtml = await response.text();
-        }
+        const rawHtml = await proxy.parseResponse(response);
 
         if (!rawHtml || rawHtml.length < 200) throw new Error("Received insufficient content from proxy.");
 
         const parser = new DOMParser();
         const doc = parser.parseFromString(rawHtml, 'text/html');
-
-        // Remove non-human-readable script/style elements, but preserve header/footer/nav since they contain critical contact info (email/phone)
         doc.querySelectorAll('script, style, iframe, noscript').forEach(el => el.remove());
-        
-        // Use the entire body to ensure contact details from headers, footers, or sidebars are included
         const cleanText = doc.body?.innerText || doc.body?.textContent || "";
 
         if (!cleanText.trim()) throw new Error("Cleaned text content is empty.");
@@ -139,7 +147,7 @@ export const scraperAgent = {
     }
   },
 
-  // Internal helper: makes one POST call to a Gemini endpoint
+  // Internal helper: makes one POST call to a Gemini endpoint with explicit key assignment
   async _callGeminiEndpoint(url, payload) {
     const response = await fetch(url, {
       method: "POST",
@@ -158,6 +166,7 @@ export const scraperAgent = {
 
     let aiResponseText = result?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
 
+    // Clean markdown styling wrappers safely
     aiResponseText = aiResponseText
       .replace(/^```json\s*/i, "")
       .replace(/^```\s*/i, "")
@@ -196,24 +205,24 @@ export const scraperAgent = {
     console.log(`🔑 Loaded ${GEMINI_KEYS.length} API key(s). Starting extraction...`);
 
     const payload = {
-  system_instruction: {
-    parts: [{ text: SCRAPER_SYSTEM_PROMPT }]
-  },
-  contents: [
-    {
-      role: "user",
-      parts: [
+      system_instruction: {
+        parts: [{ text: SCRAPER_SYSTEM_PROMPT }]
+      },
+      contents: [
         {
-          text: `Analyze this university text. Keep the 'about' section under 150 characters. Extract ALL departments and programs. DATA:\n${textData.substring(0, 20000)}`
+          role: "user",
+          parts: [
+            {
+              text: `Analyze this university text. Keep the 'about' section under 150 characters. Extract ALL departments and programs. DATA:\n${textData.substring(0, 20000)}`
+            }
+          ]
         }
-      ]
-    }
-  ],
-  generationConfig: {
-    temperature: 0.1,
-    maxOutputTokens: 65536,
-  }
-};
+      ],
+      generationConfig: {
+        temperature: 0.1,
+        maxOutputTokens: 65536,
+      }
+    };
 
     let lastError = null;
 
@@ -223,7 +232,8 @@ export const scraperAgent = {
 
       // Inner loop: each model
       for (const model of GEMINI_MODELS) {
-        const url = `https://generativelanguage.googleapis.com/${model.version}/models/${model.name}:generateContent?key=${apiKey}`;
+        // Fix: Explicitly appending "?key=" query string param so the server honors the credentials
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model.name}:generateContent?key=${apiKey}`;
 
         try {
           console.log(`🤖 Key ${k + 1}/${GEMINI_KEYS.length} | Model: ${model.name}`);
@@ -231,14 +241,266 @@ export const scraperAgent = {
         } catch (err) {
           console.warn(`⚠️ Key ${k + 1} | ${model.name} failed: ${err.message}`);
           lastError = err;
-          // Always continue to next combination
+          // Continue to next rotation mix seamlessly
         }
       }
     }
 
     throw new Error(`All ${GEMINI_KEYS.length} keys and ${GEMINI_MODELS.length} models failed. Last error: ${lastError?.message}`);
   }
-}
+};
+
+
+
+
+
+// // ============================================================
+// // scraperAgent.js — FIXED v7
+// // Multi-key rotation: 3 keys × 2 models = 6 attempts
+// // ============================================================
+
+// const SCRAPER_SYSTEM_PROMPT = `
+// You are an expert AI extraction agent specializing in organizing Pakistani University data streams.
+// Your sole job is to read webpage text dumps and convert them into clean, structured data objects that fit a specific "University Architecture Profile".
+
+// Strict Output Rule:
+// Return ONLY a valid, clean JSON object matching the format template below. 
+// Do not include markdown code block syntax (like \`\`\`json). If a specific metric cannot be found in the text, set its value to null.
+
+// Format Structure Template:
+// {
+//   "university": {
+//     "name": "Full official name or null",
+//     "sector": "Either 'Public' or 'Private' (Institutional Governance)",
+//     "hec_recognized": true,
+//     "hec_ranking": "National Ranking integer",
+//     "province": "e.g., 'KPK', 'Sindh', 'Punjab', 'Balochistan', 'Islamabad' or null",
+//     "email": "Official contact email",
+//     "phone": "Official phone number",
+//     "about": "Brief institutional summary profile (Limit to 2 sentences)",
+//     "campuses": ["Main Campus", "City Campus", "etc."],
+//     "official_portal": "Official domain website link"
+//   },
+//   "admission_details": {
+//     "session": "e.g., Fall 2026",
+//     "opening_date": "YYYY-MM-DD or null",
+//     "closing_date": "YYYY-MM-DD or null",
+//     "eligibility": "Brief criteria summary",
+//     "apply_link": "Direct link to admission portal"
+//   },
+//   "extracted_departments": [
+//     {
+//       "department_name": "Name of department (e.g. Dept of CS)",
+//       "programs": [
+//         {
+//           "program_name": "Full degree name",
+//           "degree_level": "BS",
+//           "duration_years": 4,
+//           "credit_hours": 130,
+//           "merit_cutoff": 75.5,
+//           "fee_structure": {
+//              "admission_fee": 25000,
+//              "semester_fees": [120000, 110000, 110000],
+//              "hostel_fee": 0,
+//              "transport_fee": 0
+//           }
+//         }
+//       ]
+//     }
+//   ],
+//   "scholarships": [
+//     {
+//       "title": "Scholarship Name",
+//       "type": "Merit-based, Need-based, etc.",
+//       "coverage": "What the scholarship covers (Full Tuition, Stipend, etc.)",
+//       "eligibility": "Minimum CGPA or Income criteria"
+//     }
+//   ]
+// }
+
+// Extraction Rules:
+// 1. Extract ALL departments and ALL programs (Academic Track).
+// 2. For degree_level: Map 'Bachelor/BS/BSc' -> 'BS'.
+// 3. Capture specific metrics: duration_years, credit_hours, and 'merit_cutoff' (Clearance Pool %).
+// 4. For fees: Extract 'admission_fee' and a sequential array of 'semester_fees' for ALL semesters.
+// 5. For scholarships: Capture Title, detailed Coverage, and Eligibility Criteria.
+// 6. University Profile Alignment: Find HEC Ranking, Phone, Email, Sector, and HEC Recognition status.
+// 7. Campus Network: List ONLY the location names of campuses. Do NOT include the word 'Campus' in the names. Example: use "Islamabad" not "Islamabad Campus", use "Main" not "Main Campus".
+// 8. Official Portal: Capture the university's main domain or application URL.
+// `;
+
+// // CORS proxy options
+// const CORS_PROXIES = [
+//   {
+//     transformUrl: (url) => `https://corsproxy.io/?${encodeURIComponent(url)}`,
+//     parseResponse: async (res) => {
+//       if (!res.ok) throw new Error(`Proxy status ${res.status}`);
+//       return await res.text();
+//     }
+//   },
+//   {
+//     transformUrl: (url) => `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`,
+//     parseResponse: async (res) => {
+//       if (!res.ok) throw new Error(`Proxy status ${res.status}`);
+//       const json = await res.json();
+//       return json.contents;
+//     }
+//   },
+//   {
+//     transformUrl: (url) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
+//     parseResponse: async (res) => {
+//       if (!res.ok) throw new Error(`Proxy status ${res.status}`);
+//       return await res.text();
+//     }
+//   }
+// ];
+// // Only stable free-tier models
+// const GEMINI_MODELS = [
+//   { name: "gemini-2.5-flash",      version: "v1beta" },
+//   { name: "gemini-2.5-flash-lite", version: "v1beta" },
+// ];
+
+// export const scraperAgent = {
+
+//   // Method 1: Live URL Web Scraping Route (with fallback proxies)
+//  async scrapUniversityPage(targetUrl) {
+//   let lastError = null;
+
+//   for (const proxy of CORS_PROXIES) {
+//     try {
+//       const proxyUrl = proxy.transformUrl(targetUrl);
+//       console.log(`📡 Attempting proxy: ${proxyUrl}`);
+      
+//       const response = await fetch(proxyUrl, { signal: AbortSignal.timeout(30000) });
+//       const rawHtml = await proxy.parseResponse(response); // ✅ uses each proxy's own parser
+
+//       if (!rawHtml || rawHtml.length < 200) throw new Error("Received insufficient content from proxy.");
+
+//       const parser = new DOMParser();
+//       const doc = parser.parseFromString(rawHtml, 'text/html');
+//       doc.querySelectorAll('script, style, iframe, noscript').forEach(el => el.remove());
+//       const cleanText = doc.body?.innerText || doc.body?.textContent || "";
+
+//       if (!cleanText.trim()) throw new Error("Cleaned text content is empty.");
+
+//       return await this.executeGeminiExtraction(cleanText);
+//     } catch (err) {
+//       lastError = err;
+//       console.warn(`⚠️ Proxy fail: ${err.message}`);
+//     }
+//   }
+
+//   throw new Error(`All CORS proxies failed. Last error: ${lastError?.message}. The target site likely blocks automated access. Please use "Direct Web Text Paste" instead.`);
+// },
+//   // Method 2: Direct Web Text Paste Route (100% reliable)
+//   async processRawTextContent(rawInputText) {
+//     try {
+//       return await this.executeGeminiExtraction(rawInputText);
+//     } catch (err) {
+//       return { error: err.message };
+//     }
+//   },
+
+//   // Internal helper: makes one POST call to a Gemini endpoint
+//   async _callGeminiEndpoint(url, payload) {
+//     const response = await fetch(url, {
+//       method: "POST",
+//       headers: { "Content-Type": "application/json" },
+//       body: JSON.stringify(payload),
+//     });
+
+//     if (response.status === 429) throw new Error("QUOTA_EXCEEDED");
+//     if (response.status === 503) throw new Error("SERVER_OVERLOADED");
+
+//     const result = await response.json();
+    
+//     if (!response.ok) {
+//       throw new Error(result?.error?.message || `AI API Error ${response.status}`);
+//     }
+
+//     let aiResponseText = result?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
+
+//     aiResponseText = aiResponseText
+//       .replace(/^```json\s*/i, "")
+//       .replace(/^```\s*/i, "")
+//       .replace(/\s*```$/i, "")
+//       .trim();
+
+//     if (aiResponseText.includes("{")) {
+//       aiResponseText = aiResponseText.substring(
+//         aiResponseText.indexOf("{"),
+//         aiResponseText.lastIndexOf("}") + 1
+//       );
+//     }
+
+//     try {
+//       return JSON.parse(aiResponseText);
+//     } catch (e) {
+//       console.error("Failed to parse AI JSON:", aiResponseText);
+//       throw new Error("AI returned invalid JSON. Try pasting a smaller section of the page.");
+//     }
+//   },
+
+//   // Core Extraction Runner — rotates through ALL keys × ALL models (6 attempts total)
+//   async executeGeminiExtraction(textData) {
+
+//     // Load all 3 keys, filter out any that are missing
+//     const GEMINI_KEYS = [
+//       import.meta.env.VITE_GEMINI_API_KEY,
+//       import.meta.env.VITE_GEMINI_API_KEY_2,
+//       import.meta.env.VITE_GEMINI_API_KEY_3,
+//     ].filter(Boolean);
+
+//     if (GEMINI_KEYS.length === 0) {
+//       throw new Error("No Gemini API keys found. Check your .env file.");
+//     }
+
+//     console.log(`🔑 Loaded ${GEMINI_KEYS.length} API key(s). Starting extraction...`);
+
+//     const payload = {
+//   system_instruction: {
+//     parts: [{ text: SCRAPER_SYSTEM_PROMPT }]
+//   },
+//   contents: [
+//     {
+//       role: "user",
+//       parts: [
+//         {
+//           text: `Analyze this university text. Keep the 'about' section under 150 characters. Extract ALL departments and programs. DATA:\n${textData.substring(0, 20000)}`
+//         }
+//       ]
+//     }
+//   ],
+//   generationConfig: {
+//     temperature: 0.1,
+//     maxOutputTokens: 65536,
+//   }
+// };
+
+//     let lastError = null;
+
+//     // Outer loop: each API key
+//     for (let k = 0; k < GEMINI_KEYS.length; k++) {
+//       const apiKey = GEMINI_KEYS[k];
+
+//       // Inner loop: each model
+//       for (const model of GEMINI_MODELS) {
+//       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model.name}:generateContent`;
+
+//         try {
+//           console.log(`🤖 Key ${k + 1}/${GEMINI_KEYS.length} | Model: ${model.name}`);
+//           return await this._callGeminiEndpoint(url, payload);
+//         } catch (err) {
+//           console.warn(`⚠️ Key ${k + 1} | ${model.name} failed: ${err.message}`);
+//           lastError = err;
+//           // Always continue to next combination
+//         }
+//       }
+//     }
+
+//     throw new Error(`All ${GEMINI_KEYS.length} keys and ${GEMINI_MODELS.length} models failed. Last error: ${lastError?.message}`);
+//   }
+// }
 
 
 

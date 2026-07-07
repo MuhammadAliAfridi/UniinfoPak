@@ -68,10 +68,11 @@ export default function Search() {
           </select>
         </div>
 
-        <div className="space-y-2">
+        {/* <div className="space-y-2">
           <label className="text-sm font-semibold text-slate-600 block">Target City Node</label>
           <input type="text" value={city} onChange={(e) => setCity(e.target.value)} placeholder="e.g. Islamabad" className="w-full border border-slate-200 p-2 rounded-lg text-sm focus:ring-2 focus:ring-emerald-800 focus:outline-none"/>
-        </div>
+        </div> */}
+
       </aside>
 
       {/* Right Search Results Output Container */}

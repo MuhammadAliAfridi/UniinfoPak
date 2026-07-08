@@ -5,14 +5,22 @@ import { adminService } from '../services/adminService';
 import { uniService } from '../services/uniService';
 import { scraperAgent } from '../services/scraperAgent';
 
+const CATEGORY_OPTIONS = ["General","Medical", "Engineering", "Computer Science", "Business", "Law", "Agriculture", "Islamic Studies"];
+
 export default function AdminDashboard() {
   const navigate = useNavigate();
   const [provinces, setProvinces] = useState([]);
-  
+  const [cities, setCities] = useState([]);
+  const [citySearchTerm, setCitySearchTerm] = useState("");
+  const [filteredCities, setFilteredCities] = useState([]);
+  const [showCityDropdown, setShowCityDropdown] = useState(false);
+
   const [name, setName] = useState("");
   const [sector, setSector] = useState("Public");
   const [ranking, setRanking] = useState("");
   const [provinceId, setProvinceId] = useState("");
+  const [cityId, setCityId] = useState("");
+  const [categories, setCategories] = useState([]);
   const [email, setEmail] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
   const [about, setAbout] = useState("");
@@ -65,13 +73,49 @@ export default function AdminDashboard() {
       const pList = await uniService.getAllProvinces();
       setProvinces(pList);
       if (pList && pList.length > 0) setProvinceId(pList[0].id);
+
+      // Fetch ALL cities
+      const cList = await uniService.getAllCities();
+      console.log('Total cities fetched:', cList?.length || 0); // Debug log
+      setCities(cList || []);
+      
+      // Initialize filtered cities with ALL cities (not filtered by province)
+      if (cList && cList.length > 0) {
+        setFilteredCities(cList.slice(0, 100)); // Show first 100 cities
+      }
+
       refreshUniversitiesList();
     }
     initData();
   }, []);
 
+  // Filter cities by selected province AND search term
+  useEffect(() => {
+    if (cities.length > 0) {
+      let filtered = cities;
+
+      // Filter by selected province first
+      if (provinceId) {
+        filtered = filtered.filter(c => String(c.province_id) === String(provinceId));
+      }
+
+      // Then filter by search term within that province
+      if (citySearchTerm.length > 0) {
+        filtered = filtered.filter(c => 
+          c.name.toLowerCase().includes(citySearchTerm.toLowerCase())
+        );
+      }
+
+      // Limit results for performance
+      setFilteredCities(filtered.slice(0, 200));
+    }
+  }, [citySearchTerm, cities, provinceId]);
+
   const refreshUniversitiesList = async () => {
-    const uList = await supabase.from('universities').select('id, name, sector, hec_ranking, province_id, email, phone, about, website').order('name');
+    const uList = await supabase
+      .from('universities')
+      .select('id, name, sector, hec_ranking, province_id, city_id, categories, email, phone, about, website')
+      .order('name');
     if (uList.data) setUniversities(uList.data);
   };
 
@@ -112,12 +156,19 @@ export default function AdminDashboard() {
       setSector(activeUni.sector);
       setRanking(activeUni.hec_ranking || "");
       setProvinceId(activeUni.province_id.toString());
+      setCityId(activeUni.city_id ? activeUni.city_id.toString() : "");
+      // Update city search term when editing
+      if (activeUni.city_id) {
+        const city = cities.find(c => c.id === activeUni.city_id);
+        if (city) setCitySearchTerm(city.name);
+      }
+      setCategories(activeUni.categories || []);
       setEmail(activeUni.email || "");
       setPhoneNumber(activeUni.phone || "");
       setAbout(activeUni.about || "");
       fetchLinkedAdmissions(activeUni.id);
     }
-  }, [selectedUniId, universities]);
+  }, [selectedUniId, universities, cities]);
 
   const fetchLinkedAdmissions = async (uniId) => {
     const { data } = await supabase.from('admissions').select('*').eq('university_id', uniId).maybeSingle();
@@ -136,6 +187,12 @@ export default function AdminDashboard() {
     setSelectedProgId("");
     cancelProgEdit();
   }, [selectedDeptId]);
+
+  const toggleCategory = (cat) => {
+    setCategories(prev =>
+      prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]
+    );
+  };
 
   const applyExtractedFields = (data) => {
     if (!data) return;
@@ -159,6 +216,28 @@ export default function AdminDashboard() {
           return pName.includes(targetProvince) || targetProvince.includes(pName);
         });
         if (matched) setProvinceId(matched.id.toString());
+      }
+
+      if (data.university.city && cities.length > 0) {
+        const targetCity = data.university.city.toLowerCase();
+        const matchedCity = cities.find(c => 
+          c.name.toLowerCase().includes(targetCity) || 
+          targetCity.includes(c.name.toLowerCase())
+        );
+        if (matchedCity) {
+          setCityId(matchedCity.id.toString());
+          setCitySearchTerm(matchedCity.name);
+        }
+      }
+
+      if (data.university.categories?.length > 0) {
+        const matchedCats = CATEGORY_OPTIONS.filter(opt =>
+          data.university.categories.some(c => 
+            c.toLowerCase().includes(opt.toLowerCase()) || 
+            opt.toLowerCase().includes(c.toLowerCase())
+          )
+        );
+        if (matchedCats.length > 0) setCategories(matchedCats);
       }
 
       const matchedUni = universities.find(u => u.name.toLowerCase().includes(data.university.name.toLowerCase()));
@@ -249,6 +328,8 @@ export default function AdminDashboard() {
           phone: extractedResults.university.phone || null,
           about: extractedResults.university.about || about,
           province_id: parseInt(provinceId),
+          city_id: cityId ? parseInt(cityId) : null,
+          categories: categories.length > 0 ? categories : null,
           website: extractedResults.university.official_portal || null,
           campus_network: extractedResults.university.campuses?.join(', ') || ""
         };
@@ -263,6 +344,8 @@ export default function AdminDashboard() {
         addIfValid(uniPayload, 'phone', extractedResults.university.phone);
         addIfValid(uniPayload, 'about', extractedResults.university.about);
         addIfValid(uniPayload, 'province_id', parseInt(provinceId));
+        if (cityId) uniPayload.city_id = parseInt(cityId);
+        if (categories.length > 0) uniPayload.categories = categories;
         addIfValid(uniPayload, 'website', extractedResults.university.official_portal);
         if (extractedResults.university.campuses?.length > 0) {
           uniPayload.campus_network = extractedResults.university.campuses.join(', ');
@@ -423,9 +506,6 @@ export default function AdminDashboard() {
     }
   };
 
-  // ============================================================
-  // HANDLE UNIVERSITY SUBMIT — FIXED & COMPLETE
-  // ============================================================
   const handleUniversitySubmit = async (e) => {
     e.preventDefault();
     try {
@@ -437,7 +517,6 @@ export default function AdminDashboard() {
       let activeUniId = editingUniId;
 
       if (editingUniId) {
-        // EDIT MODE — fetch existing first to protect empty fields
         const { data: existingData } = await supabase
           .from('universities').select('*').eq('id', editingUniId).maybeSingle();
 
@@ -446,6 +525,8 @@ export default function AdminDashboard() {
           sector,
           hec_ranking: validatedRanking,
           province_id: Number(provinceId),
+          city_id: cityId ? Number(cityId) : (existingData?.city_id ?? null),
+          categories: categories.length > 0 ? categories : (existingData?.categories ?? null),
           email: email.trim() || existingData?.email || null,
           phone: phoneNumber.trim() || existingData?.phone || null,
           about: about || existingData?.about,
@@ -476,23 +557,24 @@ export default function AdminDashboard() {
         cancelUniEdit();
 
       } else {
-        // CHECK if university already exists by name
         const coreNamePart = name.trim().split(/[,(]/)[0].trim();
-const { data: possibleMatches } = await supabase
-  .from('universities')
-  .select('*')
-  .ilike('name', `%${coreNamePart}%`);
+        const { data: possibleMatches } = await supabase
+          .from('universities')
+          .select('*')
+          .ilike('name', `%${coreNamePart}%`);
 
-const existingUni = possibleMatches && possibleMatches.length > 0 ? possibleMatches[0] : null;
+        const existingUni = possibleMatches && possibleMatches.length > 0 ? possibleMatches[0] : null;
 
-if (existingUni) {
-  const currentData = existingUni;
+        if (existingUni) {
+          const currentData = existingUni;
 
           const payload = {
             name: name.trim(),
             sector,
             hec_ranking: validatedRanking,
             province_id: Number(provinceId),
+            city_id: cityId ? Number(cityId) : (currentData?.city_id ?? null),
+            categories: categories.length > 0 ? categories : (currentData?.categories ?? null),
             email: email.trim() || currentData?.email || null,
             phone: phoneNumber.trim() || currentData?.phone || null,
             about: about || currentData?.about,
@@ -506,6 +588,8 @@ if (existingUni) {
             currentData?.sector !== payload.sector ||
             currentData?.hec_ranking !== payload.hec_ranking ||
             currentData?.province_id !== payload.province_id ||
+            currentData?.city_id !== payload.city_id ||
+            JSON.stringify(currentData?.categories || []) !== JSON.stringify(payload.categories || []) ||
             currentData?.email !== payload.email ||
             currentData?.phone !== payload.phone ||
             currentData?.about !== payload.about ||
@@ -544,11 +628,12 @@ if (existingUni) {
           setSelectedUniId(activeUniId.toString());
 
         } else {
-          // CREATE new university
           const payload = {
             name: name.trim(), sector,
             hec_ranking: validatedRanking,
             province_id: Number(provinceId),
+            city_id: cityId ? Number(cityId) : null,
+            categories: categories.length > 0 ? categories : null,
             email: email.trim() || null,
             phone: phoneNumber.trim() || null,
             about, hec_recognized: true,
@@ -569,6 +654,8 @@ if (existingUni) {
             alert("✅ New university created successfully!");
             setName(""); setRanking(""); setAbout(""); setSessionName("Fall 2026");
             setStartDate(""); setLastDate(""); setEligibility("");
+            setCityId(""); setCategories([]);
+            setCitySearchTerm("");
           } else {
             throw new Error("Failed to create university.");
           }
@@ -622,44 +709,37 @@ if (existingUni) {
         if (error) throw error;
         programId = data.id;
       }
-// console.log("FEE DEBUG:", { admissionFee, rawCommaFees, hostelFee, transportFee, programId, selectedUniId, selectedDeptId });
-const hasFeeData = admissionFee || rawCommaFees.trim();
-if (hasFeeData) {
-  const feeScheduleArray = rawCommaFees
-    .split(',')
-    .map(n => parseFloat(n.trim()))
-    .filter(n => !isNaN(n) && n > 0);
+      const hasFeeData = admissionFee || rawCommaFees.trim();
+      if (hasFeeData) {
+        const feeScheduleArray = rawCommaFees
+          .split(',')
+          .map(n => parseFloat(n.trim()))
+          .filter(n => !isNaN(n) && n > 0);
 
-  const feePayload = {
-    university_id: parseInt(selectedUniId),
-    department_id: parseInt(selectedDeptId),
-    program_id: programId,
-    admission_fee: parseFloat(admissionFee) || 0,
-    semester_fee_schedule: feeScheduleArray,
-    hostel_fee_semester: parseFloat(hostelFee) || 0,
-    transport_fee_semester: parseFloat(transportFee) || 0
-  };
-const { data: existingFee, error: feeCheckErr } = await supabase
-  .from('fee_structures').select('id').eq('program_id', programId).maybeSingle();
+        const feePayload = {
+          university_id: parseInt(selectedUniId),
+          department_id: parseInt(selectedDeptId),
+          program_id: programId,
+          admission_fee: parseFloat(admissionFee) || 0,
+          semester_fee_schedule: feeScheduleArray,
+          hostel_fee_semester: parseFloat(hostelFee) || 0,
+          transport_fee_semester: parseFloat(transportFee) || 0
+        };
+        const { data: existingFee, error: feeCheckErr } = await supabase
+          .from('fee_structures').select('id').eq('program_id', programId).maybeSingle();
 
-if (feeCheckErr) throw feeCheckErr;
+        if (feeCheckErr) throw feeCheckErr;
 
-console.log("existingFee:", existingFee);
-
-if (existingFee) {
-  console.log("Updating fee row id:", existingFee.id, "with payload:", feePayload);
-  const { data: updatedFee, error: feeUpErr } = await supabase
-    .from('fee_structures').update(feePayload).eq('id', existingFee.id).select();
-  console.log("Update result:", updatedFee, "Error:", feeUpErr);
-  if (feeUpErr) throw feeUpErr;
-} else {
-  console.log("Inserting new fee row");
-  const { data: insertedFee, error: feeInsErr } = await supabase
-    .from('fee_structures').insert([feePayload]).select();
-  console.log("Insert result:", insertedFee, "Error:", feeInsErr);
-  if (feeInsErr) throw feeInsErr;
-}
-}
+        if (existingFee) {
+          const { error: feeUpErr } = await supabase
+            .from('fee_structures').update(feePayload).eq('id', existingFee.id).select();
+          if (feeUpErr) throw feeUpErr;
+        } else {
+          const { error: feeInsErr } = await supabase
+            .from('fee_structures').insert([feePayload]).select();
+          if (feeInsErr) throw feeInsErr;
+        }
+      }
       alert(editingProgId ? "Program & fees updated!" : "Program & fees saved!");
       cancelProgEdit();
       refreshProgramsList();
@@ -747,11 +827,20 @@ if (existingFee) {
     }
   };
 
-  const startEditUniversity = (uni) => { setEditingUniId(uni.id); setSelectedUniId(uni.id.toString()); };
+  const startEditUniversity = (uni) => { 
+    setEditingUniId(uni.id); 
+    setSelectedUniId(uni.id.toString());
+    if (uni.city_id) {
+      const city = cities.find(c => c.id === uni.city_id);
+      if (city) setCitySearchTerm(city.name);
+    }
+  };
+  
   const cancelUniEdit = () => {
     setEditingUniId(null);
     setName(""); setRanking(""); setAbout(""); setEmail(""); setPhoneNumber("");
     setWebsite(""); setCampusNetwork("");
+    setCityId(""); setCategories([]); setCitySearchTerm("");
     setSessionName("Fall 2026"); setStartDate(""); setLastDate(""); setEligibility("");
   };
 
@@ -772,13 +861,33 @@ if (existingFee) {
       setAdmissionFee(""); setRawCommaFees(""); setHostelFee("0"); setTransportFee("0");
     }
   };
+  
   const cancelProgEdit = () => {
     setEditingProgId(null); setNewProgName(""); setNewProgDuration("4"); setNewProgCredits("130"); setNewProgClearance("");
     setAdmissionFee(""); setRawCommaFees(""); setHostelFee("0"); setTransportFee("0");
   };
 
-  const startEditScholarship = (s) => { setEditingScholId(s.id); setScholTitle(s.title); setScholType(s.type); setScholCoverage(s.coverage); setScholElig(s.eligibility_criteria || ""); };
-  const cancelScholEdit = () => { setEditingScholId(null); setScholTitle(""); setScholType(""); setScholCoverage(""); setScholElig(""); };
+  const startEditScholarship = (s) => { 
+    setEditingScholId(s.id); 
+    setScholTitle(s.title); 
+    setScholType(s.type); 
+    setScholCoverage(s.coverage); 
+    setScholElig(s.eligibility_criteria || ""); 
+  };
+  
+  const cancelScholEdit = () => { 
+    setEditingScholId(null); 
+    setScholTitle(""); 
+    setScholType(""); 
+    setScholCoverage(""); 
+    setScholElig(""); 
+  };
+
+  const handleCitySelect = (city) => {
+    setCityId(city.id.toString());
+    setCitySearchTerm(city.name);
+    setShowCityDropdown(false);
+  };
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-12 font-sans bg-slate-50 min-h-screen">
@@ -940,9 +1049,111 @@ if (existingFee) {
           </div>
           <div className="grid md:grid-cols-2 gap-4">
             <input type="number" value={ranking} onChange={(e) => setRanking(e.target.value)} placeholder="National HEC Ranking" className="border border-slate-200 p-2.5 rounded-lg text-sm w-full outline-none focus:border-slate-400" />
-            <select value={provinceId} onChange={(e) => setProvinceId(e.target.value)} className="border border-slate-200 p-2.5 rounded-lg text-sm bg-white w-full outline-none focus:border-slate-400">
+            <select value={provinceId} onChange={(e) => { 
+              setProvinceId(e.target.value); 
+              setCityId(""); 
+              setCitySearchTerm("");
+            }} className="border border-slate-200 p-2.5 rounded-lg text-sm bg-white w-full outline-none focus:border-slate-400">
               {provinces.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
+          </div>
+          
+          {/* Enhanced City Selection - Shows ALL cities */}
+          <div className="grid md:grid-cols-2 gap-4">
+            <div className="relative">
+              <input
+                type="text"
+                value={citySearchTerm}
+                onChange={(e) => {
+                  setCitySearchTerm(e.target.value);
+                  setShowCityDropdown(true);
+                  // Check if typed text matches a city
+                  const matchedCity = cities.find(c => 
+                    c.name.toLowerCase() === e.target.value.toLowerCase()
+                  );
+                  if (matchedCity) {
+                    setCityId(matchedCity.id.toString());
+                  } else if (e.target.value === "") {
+                    setCityId("");
+                  }
+                }}
+                onFocus={() => {
+                  setShowCityDropdown(true);
+                  if (citySearchTerm === "") {
+                    // Show cities for the selected province only (or all if no province chosen)
+                    const scoped = provinceId
+                      ? cities.filter(c => String(c.province_id) === String(provinceId))
+                      : cities;
+                    setFilteredCities(scoped.slice(0, 100));
+                  }
+                }}
+                onBlur={() => {
+                  setTimeout(() => setShowCityDropdown(false), 200);
+                }}
+                placeholder="Search for a city..."
+                className="border border-slate-200 p-2.5 rounded-lg text-sm w-full outline-none focus:border-slate-400"
+              />
+              {showCityDropdown && filteredCities.length > 0 && (
+                <div className="absolute z-50 w-full mt-1 bg-white border border-slate-200 rounded-lg shadow-lg max-h-60 overflow-y-auto">
+                  {filteredCities.map(c => {
+                    const province = provinces.find(p => p.id === c.province_id);
+                    return (
+                      <div
+                        key={c.id}
+                        className="px-3 py-2 hover:bg-slate-100 cursor-pointer text-sm border-b border-slate-50 last:border-b-0 flex justify-between items-center"
+                        onMouseDown={() => {
+                          setCityId(c.id.toString());
+                          setCitySearchTerm(c.name);
+                          setShowCityDropdown(false);
+                        }}
+                      >
+                        <span>{c.name}</span>
+                        {province && (
+                          <span className="text-xs text-slate-400 bg-slate-50 px-2 py-0.5 rounded">
+                            {province.name}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {filteredCities.length === 0 && citySearchTerm.length > 0 && (
+                    <div className="px-3 py-2 text-sm text-slate-500">
+                      No cities found matching "{citySearchTerm}"
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="text-sm text-slate-500 flex items-center gap-2 flex-wrap">
+              <span className="bg-slate-100 px-2 py-1 rounded text-xs">
+                Total: {cities.length} cities
+              </span>
+              {provinceId && (
+                <span className="bg-blue-50 text-blue-700 px-2 py-1 rounded text-xs">
+                  Province: {provinces.find(p => p.id.toString() === provinceId)?.name || 'Unknown'}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-500 mb-1.5">Fields of Study / Categories</label>
+            <div className="flex flex-wrap gap-2">
+              {CATEGORY_OPTIONS.map(cat => (
+                <button
+                  type="button"
+                  key={cat}
+                  onClick={() => toggleCategory(cat)}
+                  className={`text-xs px-3 py-1.5 rounded-full border transition cursor-pointer ${
+                    categories.includes(cat)
+                      ? "bg-emerald-800 text-white border-emerald-800"
+                      : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="grid md:grid-cols-2 gap-4">
             <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Official Contact Email Address" className="border border-slate-200 p-2.5 rounded-lg text-sm w-full outline-none focus:border-slate-400" />
@@ -1151,8 +1362,6 @@ if (existingFee) {
     </div>
   );
 }
-
-
 
 
 

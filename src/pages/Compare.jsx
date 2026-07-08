@@ -268,9 +268,6 @@
 
 
 
-
-
-
 import React, { useState, useEffect } from 'react';
 import { uniService } from '../services/uniService';
 
@@ -279,7 +276,11 @@ export default function Compare() {
   const [slots, setSlots] = useState({ slotA: "", slotB: "" });
   const [profiles, setProfiles] = useState({ slotA: null, slotB: null });
 
-  // Cascading Dropdown Filter States (Stored by Department Name and Program Name)
+  // 🚀 Search input states for the university fields
+  const [searchInputs, setSearchInputs] = useState({ slotA: "", slotB: "" });
+  const [showDropdown, setShowDropdown] = useState({ slotA: false, slotB: false });
+
+  // Cascading Dropdown Filter States for Departments/Programs
   const [selectedDepts, setSelectedDepts] = useState({ slotA: "", slotB: "" });
   const [selectedSubDepts, setSelectedSubDepts] = useState({ slotA: "", slotB: "" });
 
@@ -291,24 +292,30 @@ export default function Compare() {
     loadOptions();
   }, []);
 
-  const handleSlotSelection = async (slotId, uniId) => {
-    setSlots(prev => ({ ...prev, [slotId]: uniId }));
+  const handleSelectUniversity = async (slotId, university) => {
+    setSlots(prev => ({ ...prev, [slotId]: university.id }));
+    setSearchInputs(prev => ({ ...prev, [slotId]: university.name }));
+    setShowDropdown(prev => ({ ...prev, [slotId]: false }));
     
     // Clear dropdown selection overlays immediately when institution switches
     setSelectedDepts(prev => ({ ...prev, [slotId]: "" }));
     setSelectedSubDepts(prev => ({ ...prev, [slotId]: "" }));
 
-    if (!uniId) {
-      setProfiles(prev => ({ ...prev, [slotId]: null }));
-      return;
-    }
-    const fullProfile = await uniService.getUniversityFullDetails(uniId);
+    const fullProfile = await uniService.getUniversityFullDetails(university.id);
     setProfiles(prev => ({ ...prev, [slotId]: fullProfile }));
+  };
+
+  const handleClearSlot = (slotId) => {
+    setSlots(prev => ({ ...prev, [slotId]: "" }));
+    setSearchInputs(prev => ({ ...prev, [slotId]: "" }));
+    setProfiles(prev => ({ ...prev, [slotId]: null }));
+    setSelectedDepts(prev => ({ ...prev, [slotId]: "" }));
+    setSelectedSubDepts(prev => ({ ...prev, [slotId]: "" }));
   };
 
   const handleDeptChange = (slotKey, deptValue) => {
     setSelectedDepts(prev => ({ ...prev, [slotKey]: deptValue }));
-    setSelectedSubDepts(prev => ({ ...prev, [slotKey]: "" })); // Clear nested program type
+    setSelectedSubDepts(prev => ({ ...prev, [slotKey]: "" }));
   };
 
   return (
@@ -329,7 +336,12 @@ export default function Compare() {
           const feeRecords = profileData?.fees || [];
           const departmentRecords = profileData?.departments || [];
 
-          // 1. Get Unique Departments from full dataset
+          // Filter university options dynamically based on what user types
+          const filteredUniOptions = universeList.filter(u => 
+            u.name.toLowerCase().includes(searchInputs[slotKey].toLowerCase())
+          );
+
+          // Get Unique Departments from full dataset
           const uniqueDepartments = Array.from(
             new Map(
               departmentRecords
@@ -338,15 +350,14 @@ export default function Compare() {
             ).values()
           );
 
-          // 2. Extract programs array based on the selected Department Name
+          // Extract programs array based on the selected Department Name
           const currentDeptSelection = selectedDepts[slotKey];
           const selectedDeptObj = departmentRecords.find(d => d.name === currentDeptSelection);
           const uniqueSubDepartments = selectedDeptObj?.programs || [];
 
-          // 3. Filter Fee Matrix based on selections
+          // Filter Fee Matrix based on selections
           const filteredFees = feeRecords.filter(f => {
             const matchesDept = !currentDeptSelection || f.departments?.name === currentDeptSelection;
-
             const currentSubDeptSelection = selectedSubDepts[slotKey];
             const matchesSubDept = !currentSubDeptSelection || 
               f.programs?.name === currentSubDeptSelection ||
@@ -359,21 +370,56 @@ export default function Compare() {
           return (
             <div key={slotKey} className="bg-white border border-slate-200 rounded-2xl shadow-sm hover:shadow-md transition-shadow duration-200 overflow-hidden">
               
-              {/* University Selection Header Box */}
-              <div className="p-6 bg-slate-900 text-white border-b border-slate-800">
+              {/* 🚀 NEW: Searchable Autocomplete Header Box */}
+              <div className="p-6 bg-slate-900 text-white border-b border-slate-800 relative z-30">
                 <label className="text-xs font-semibold tracking-wider uppercase text-slate-400 block mb-2">
                   University Position {idx + 1}
                 </label>
-                <select 
-                  value={slots[slotKey]} 
-                  onChange={(e) => handleSlotSelection(slotKey, e.target.value)}
-                  className="w-full  border border-slate-700 text-white p-3 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none transition-all cursor-pointer"
-                >
-                  <option value="" className="text-slate-400">-- Select an Institution --</option>
-                  {universeList.map(u => (
-                    <option key={u.id} value={u.id} className="text-slate-900">{u.name}</option>
-                  ))}
-                </select>
+                
+                <div className="relative">
+                  <input 
+                    type="text"
+                    placeholder="🔍 Type university name to search..."
+                    value={searchInputs[slotKey]}
+                    onFocus={() => setShowDropdown(prev => ({ ...prev, [slotKey]: true }))}
+                    onChange={(e) => {
+                      setSearchInputs(prev => ({ ...prev, [slotKey]: e.target.value }));
+                      setShowDropdown(prev => ({ ...prev, [slotKey]: true }));
+                    }}
+                    className="w-full border border-slate-700 bg-slate-950 text-white p-3 pr-10 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none transition-all"
+                  />
+                  
+                  {searchInputs[slotKey] && (
+                    <button 
+                      onClick={() => handleClearSlot(slotKey)}
+                      className="absolute right-3 top-3.5 text-slate-400 hover:text-white text-xs font-bold bg-slate-800 hover:bg-slate-700 px-1.5 py-0.5 rounded-full cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+
+                {/* Search Overlay Dropdown Menu */}
+                {showDropdown[slotKey] && (
+                  <>
+                    <div className="fixed inset-0 z-40" onClick={() => setShowDropdown(prev => ({ ...prev, [slotKey]: false }))} />
+                    <ul className="absolute left-6 right-6 mt-1 bg-white border border-slate-200 rounded-xl max-h-60 overflow-y-auto shadow-xl z-50 text-slate-800 divide-y divide-slate-100 animate-in fade-in slide-in-from-top-2 duration-150">
+                      {filteredUniOptions.length > 0 ? (
+                        filteredUniOptions.map(u => (
+                          <li 
+                            key={u.id}
+                            onClick={() => handleSelectUniversity(slotKey, u)}
+                            className="p-3 text-xs font-medium hover:bg-emerald-50 hover:text-emerald-900 cursor-pointer transition-colors"
+                          >
+                            {u.name}
+                          </li>
+                        ))
+                      ) : (
+                        <li className="p-4 text-xs text-slate-400 text-center italic">No matching institutions found</li>
+                      )}
+                    </ul>
+                  </>
+                )}
               </div>
 
               {/* Matrix Data Rendering Profile */}
@@ -404,7 +450,6 @@ export default function Compare() {
                   <div className="bg-slate-50 p-4 rounded-xl border border-slate-200/60 space-y-3">
                     <span className="text-xs font-bold text-slate-700 uppercase tracking-wider block">Filter Programs Matrix</span>
                     <div className="grid grid-cols-2 gap-3">
-                      {/* Department Select Element */}
                       <div>
                         <label className="text-[11px] text-slate-500 font-medium block mb-1">Department</label>
                         <select
@@ -419,7 +464,6 @@ export default function Compare() {
                         </select>
                       </div>
 
-                      {/* Sub-Department (Programs) Select Element */}
                       <div>
                         <label className="text-[11px] text-slate-500 font-medium block mb-1">Sub Department / Degree</label>
                         <select
@@ -437,10 +481,10 @@ export default function Compare() {
                     </div>
                   </div>
 
-                  {/* Metric Block 3: Complete Step-by-Step Fee Breakdown */}
+                  {/* Metric Block 3: Complete Step-by-Step Fee & Merit Breakdown */}
                   <div>
                     <span className="text-slate-700 font-semibold block mb-3 text-sm">
-                      Fee Schedule Breakdown:
+                      Fee Schedule & Merit Limits:
                     </span>
                     {filteredFees.length > 0 ? (
                       <div className="space-y-4">
@@ -448,27 +492,36 @@ export default function Compare() {
                           const feeSchedule = f.semester_fee_schedule || [];
                           const admissionFee = parseFloat(f.admission_fee || 0);
                           
-                          // Calculate Total Degree Tuition Aggregate
                           const totalTuitionFee = feeSchedule.reduce((total, val) => total + parseFloat(val || 0), 0);
                           const estimatedTotalDegreeFee = totalTuitionFee + admissionFee;
 
                           const subTitleDisplay = f.programs?.name || f.sub_department?.name || '';
+                          const closingMerit = f.programs?.clearance_pool || null;
 
                           return (
                             <div key={f.id} className="bg-slate-50 rounded-xl border border-slate-200 overflow-hidden">
-                              {/* Header Card Meta Info */}
-                              <div className="p-3 bg-slate-100/70 border-b border-slate-200">
-                                <span className="text-slate-800 font-bold text-xs block truncate">
-                                  {f.departments?.name || 'General Department'}
-                                </span>
-                                {subTitleDisplay && (
-                                  <span className="text-slate-500 text-[10px] font-medium block truncate mt-0.5">
-                                    🎓 {subTitleDisplay}
+                              <div className="p-3 bg-slate-100/70 border-b border-slate-200 flex justify-between items-start gap-2">
+                                <div className="truncate">
+                                  <span className="text-slate-800 font-bold text-xs block truncate">
+                                    {f.departments?.name || 'General Department'}
                                   </span>
+                                  {subTitleDisplay && (
+                                    <span className="text-slate-500 text-[10px] font-medium block truncate mt-0.5">
+                                      🎓 {subTitleDisplay}
+                                    </span>
+                                  )}
+                                </div>
+                                
+                                {closingMerit && (
+                                  <div className="text-right flex-shrink-0">
+                                    <span className="block text-[9px] uppercase font-bold tracking-wider text-slate-400">Closing Merit</span>
+                                    <span className="inline-block bg-emerald-100 border border-emerald-300 px-2 py-0.5 rounded text-[10px] font-extrabold text-emerald-800 mt-0.5">
+                                      {closingMerit}%
+                                    </span>
+                                  </div>
                                 )}
                               </div>
 
-                              {/* Map Every Individual Semester Row */}
                               <div className="p-3 space-y-1.5 text-xs border-b border-slate-200/60">
                                 {feeSchedule.map((semesterAmount, index) => {
                                   const amt = parseFloat(semesterAmount || 0);
@@ -482,7 +535,6 @@ export default function Compare() {
                                   );
                                 })}
 
-                                {/* Admission Fee Item */}
                                 {admissionFee > 0 && (
                                   <div className="flex justify-between items-center text-slate-600 pt-1 border-t border-dashed border-slate-200">
                                     <span>Admission Fee (One-time)</span>
@@ -493,7 +545,6 @@ export default function Compare() {
                                 )}
                               </div>
 
-                              {/* Estimated Grand Total Display Section */}
                               <div className="p-3 bg-emerald-50/50 flex justify-between items-center text-xs">
                                 <span className="text-emerald-900 font-bold uppercase tracking-wide text-[10px]">
                                   Total Degree Fee
@@ -541,14 +592,13 @@ export default function Compare() {
 
                 </div>
               ) : (
-                /* Interactive Empty Placeholder Grid Slot */
                 <div className="py-24 px-6 text-center border-t border-slate-100">
                   <div className="w-12 h-12 rounded-full bg-slate-50 flex items-center justify-center mx-auto mb-4 border border-slate-200">
                     <span className="text-slate-400 font-bold text-lg">?</span>
                   </div>
                   <h4 className="text-slate-700 font-semibold text-sm mb-1">No University Assigned</h4>
                   <p className="text-xs text-slate-400 max-w-xs mx-auto">
-                    Please select an institute from the dropdown panel above to populate academic analytics.
+                    Please use the search panel above to pick an institute and populate academic analytics.
                   </p>
                 </div>
               )}

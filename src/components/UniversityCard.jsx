@@ -27,7 +27,7 @@ export default function UniversityCard({ uni }) {
       </div>
       <div className="p-6 pt-0">
         <Link to={`/university/${uni.id}`} className="block w-full text-center bg-emerald-800 text-white font-semibold py-2.5 rounded-lg hover:bg-emerald-700 transition">
-          Inspect Architecture Profile
+          See More Informaion
         </Link>
       </div>
     </div>
